@@ -223,25 +223,35 @@ pub enum QmioError {
     Send(String),
     /// Receiving the reply failed.
     Recv(String),
-    /// No reply within the configured timeout, after all retries.
+    /// The request timed out: a send exceeded its per-operation timeout and no
+    /// later attempt replaced that error, or the fallback when the retry loop
+    /// or global deadline ends with no recorded error.
+    ///
+    /// Connection timeouts are reported as [`QmioError::Connect`] and receive
+    /// timeouts as [`QmioError::ResultUnknown`]. Reaching the global deadline
+    /// with a recorded error returns that last error unchanged.
     Timeout {
-        /// The QMIO ZeroMQ endpoint that did not answer.
+        /// The QMIO ZeroMQ endpoint the request was targeting.
         endpoint: String,
         /// The number of attempts made before giving up.
         attempts: usize,
-        /// The timeout that expired, in milliseconds: the per-operation timeout
-        /// for a single connect/send/receive step, or the global request
-        /// deadline once it is exhausted.
+        /// The configured timeout in milliseconds: the per-operation timeout
+        /// (`QMIO_RECV_TIMEOUT_MS`) after a send timeout, or the global timeout
+        /// (`QMIO_GLOBAL_TIMEOUT_MS`) in the fallback error.
         millis: u128,
     },
-    /// The request was successfully sent but no reply was received (a receive
-    /// timeout or error). Unlike a connect/send failure — where the request never
-    /// left our socket and can be retried safely — the QPU may already have
-    /// *executed* this request, so it is deliberately **not** resent: a blind
-    /// retry would risk a double execution. Surfaced as a distinct terminal
-    /// error so the caller can decide whether re-submitting is safe.
+    /// The request was accepted for sending but no reply was received (a
+    /// receive timeout or error). Receipt by the server is not confirmed: a
+    /// successful send only queues the request locally, so it may or may not
+    /// have reached the QPU. Unlike a connect/send failure — where the request
+    /// never left our socket and can be retried safely — the QPU may already
+    /// have *executed* this request, so it is deliberately **not** resent: a
+    /// blind retry would risk a double execution. Surfaced as a distinct
+    /// terminal error so the caller can decide whether re-submitting is safe.
     ResultUnknown {
-        /// The QMIO ZeroMQ endpoint that received the request.
+        /// The target QMIO ZeroMQ endpoint. Receipt is not confirmed: a
+        /// successful send only queues the request locally, so it may or may
+        /// not have reached the server when receiving failed.
         endpoint: String,
         /// The receive failure text, or `no reply within N ms` on a receive
         /// timeout.

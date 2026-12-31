@@ -1,17 +1,26 @@
 //! Local Qiskit Aer backend: [`LocalBackend`] runs circuits on the local machine
 //! through the Qiskit Aer simulator behind the `polypus_python` seam.
 //!
-//! Each call attaches to the interpreter with [`attach_or`],
-//! opens a `local` connection (`connect_to_infrastructure("local")`) and submits
-//! the batch with `polypus_python.run_qcs`. The simulation method, optional
-//! Qiskit noise model and the call's seed (below
-//! [`AER_SEED_LIMIT`](crate::execution_config::AER_SEED_LIMIT), contract C-7)
-//! are forwarded to Aer unchanged, so `seed_simulator` receives the seed the run
-//! reports; a missing seed is omitted rather than sent as `None`. Native circuits
-//! are transpiled and written as OpenQASM 2.0 before attaching, while Qiskit
-//! circuits pass through untouched and Aer transpiles them internally. A dynamic
-//! native circuit is refused before conversion when the transpiler does not
-//! declare it preserves dynamic instructions (ADR 0011).
+//! Each call attaches to the interpreter with [`attach_or`], opens a `local`
+//! connection (`connect_to_infrastructure("local")`) and submits the batch with
+//! `polypus_python.run_qcs`. The simulation method and optional Qiskit noise
+//! model are forwarded unchanged; a missing seed is omitted rather than sent as
+//! `None`. For the seed (contract C-7), the backend's first call sends the run's
+//! base seed unchanged and later calls send full-width seeds derived by
+//! [`CallSeeds`] (`stream_seed`). `Local.run_qcs` masks every seed to 63 bits
+//! before passing it to Aer (`seed_simulator`), so for a base seed below
+//! [`AER_SEED_LIMIT`](crate::execution_config::AER_SEED_LIMIT) the first call's
+//! `seed_simulator` is the base seed the run reports, while later calls reach
+//! Aer reduced by that mask.
+//!
+//! Native circuits are transpiled and written as OpenQASM 2.0 before attaching,
+//! while Qiskit circuits bypass Rust transpilation. In the Python seam,
+//! `Local.run_qcs` passes each circuit through `_for_aer`, which lowers
+//! instructions outside Aer's basis (for example `ch`, a gate declared in
+//! OpenQASM, or `rccx`) with Qiskit's `HighLevelSynthesis` and
+//! `BasisTranslator`; Aer rejects such instructions rather than transpiling
+//! them internally. A dynamic native circuit is refused before conversion when
+//! the transpiler does not declare it preserves dynamic instructions (ADR 0011).
 //!
 //! Before submission, a `"statevector"` batch whose widest circuit uses `n`
 //! qubits is checked against the statevector memory budget (issue #215); every
@@ -39,9 +48,9 @@ pub struct LocalBackend {
     sim_method: String,
     /// Optional Qiskit `NoiseModel`.
     noise_model: Option<Py<PyAny>>,
-    /// Native-circuit transpiler applied before submission. Aer transpiles
-    /// internally, so this defaults to the no-op [`IdentityTranspiler`] and the
-    /// observable behavior is unchanged.
+    /// Native-circuit transpiler applied before submission. The Python seam
+    /// lowers circuits into Aer's basis (`_for_aer`), so this defaults to the
+    /// no-op [`IdentityTranspiler`] and the observable behavior is unchanged.
     transpiler: Box<dyn Transpiler>,
     /// The seed of each call: the run's on the first, then one derived from it
     /// and the call's index (contract C-7).
@@ -60,8 +69,10 @@ impl LocalBackend {
     /// [`run_circuits`](QuantumBackend::run_circuits).
     ///
     /// The backend starts with the no-op [`IdentityTranspiler`] and a fresh
-    /// [`CallSeeds`] counter, so its first call uses the seed it is given and
-    /// later calls get their own derived seed (contract C-7).
+    /// [`CallSeeds`] counter, so its first call uses the base seed it is given
+    /// unchanged and later calls get their own derived seeds (full-width; the
+    /// Python seam masks them to 63 bits for Aer before submission, contract
+    /// C-7).
     pub fn new(sim_method: String, noise_model: Option<Py<PyAny>>) -> Self {
         LocalBackend {
             sim_method,
@@ -91,8 +102,9 @@ impl QuantumBackend for LocalBackend {
             .inspect_err(|e| log::error!("local (Aer) backend refused a circuit: {e}"))?;
         // Native circuits are transpiled in pure Rust and written as OpenQASM
         // 2.0 before attaching, so the export does not hold the GIL (#430);
-        // Qiskit circuits pass through untouched (Aer transpiles them). An error
-        // here is reported below, after the memory check, as it always was.
+        // Qiskit circuits bypass Rust transpilation (the Python seam lowers
+        // circuits into Aer's basis). An error here is reported below, after
+        // the memory check, as it always was.
         let prepared = crate::circuit::prepare_for_seal(
             qcs,
             self.transpiler.as_ref(),
